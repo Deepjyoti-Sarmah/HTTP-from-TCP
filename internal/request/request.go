@@ -5,14 +5,18 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"log/slog"
+
+	"github.com/deepjyoti-sarmah/HTTPfromTCP/internal/headers"
 )
 
 type parseState string
 
 const (
-	StateInit  parseState = "init"
-	StateDone  parseState = "done"
-	StateError parseState = "error"
+	StateInit    parseState = "init"
+	StateHeaders parseState = "headers"
+	StateDone    parseState = "done"
+	StateError   parseState = "error"
 )
 
 type RequestLine struct {
@@ -23,12 +27,14 @@ type RequestLine struct {
 
 type Request struct {
 	RequestLine RequestLine
+	Headers     *headers.Headers
 	state       parseState
 }
 
 func newRequest() *Request {
 	return &Request{
-		state: StateInit,
+		state:   StateInit,
+		Headers: headers.NewHeaders(),
 	}
 }
 
@@ -69,13 +75,19 @@ func parseRequestLine(b []byte) (*RequestLine, int, error) {
 
 func (r *Request) parse(data []byte) (int, error) {
 	read := 0
+
 outer:
 	for {
+		currentData := data[read:]
+		slog.Info("Request parse", "currentData", string(currentData))
+
 		switch r.state {
 		case StateError:
 			return 0, ErrorRequestInErrorState
+
 		case StateInit:
-			rl, n, err := parseRequestLine(data[read:])
+			slog.Info("Request parse, state-init", "read", read)
+			rl, n, err := parseRequestLine(currentData)
 			if err != nil {
 				r.state = StateError
 				return 0, nil
@@ -88,12 +100,35 @@ outer:
 			r.RequestLine = *rl
 			read += n
 
-			r.state = StateDone
+			r.state = StateHeaders
+
+		case StateHeaders:
+			slog.Info("Request parse, State-Headers", "read", read)
+			n, done, err := r.Headers.Parse(currentData)
+			if err != nil {
+				r.state = StateError
+				return 0, err
+			}
+
+			if n == 0 {
+				break outer
+			}
+
+			read += n
+
+			if done {
+				r.state = StateDone
+			}
 
 		case StateDone:
 			break outer
+
+		default:
+			panic("somehow we have programmed poorly")
 		}
 	}
+
+	slog.Info("Request parse -- return", "state", r.state, "read", read)
 	return read, nil
 }
 

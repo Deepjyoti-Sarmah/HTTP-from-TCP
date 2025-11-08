@@ -55,6 +55,7 @@ func main() {
 		if err != nil {
 			log.Fatal("error", "error", err)
 		}
+
 		fmt.Println("connection accepted")
 
 		for line := range getLinesChannel(conn) {

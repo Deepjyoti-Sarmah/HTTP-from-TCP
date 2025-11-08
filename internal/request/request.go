@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strconv"
 
 	"github.com/deepjyoti-sarmah/HTTPfromTCP/internal/headers"
 )
@@ -15,6 +16,7 @@ type parseState string
 const (
 	StateInit    parseState = "init"
 	StateHeaders parseState = "headers"
+	StateBody    parseState = "body"
 	StateDone    parseState = "done"
 	StateError   parseState = "error"
 )
@@ -29,12 +31,28 @@ type Request struct {
 	RequestLine RequestLine
 	Headers     *headers.Headers
 	state       parseState
+	Body        string
+}
+
+func getInt(headers *headers.Headers, name string, defaultValue int) int {
+	valueStr, exists := headers.Get(name)
+	if !exists {
+		return defaultValue
+	}
+
+	value, err := strconv.Atoi(valueStr)
+	if err != nil {
+		return defaultValue
+	}
+
+	return value
 }
 
 func newRequest() *Request {
 	return &Request{
 		state:   StateInit,
 		Headers: headers.NewHeaders(),
+		Body:    "",
 	}
 }
 
@@ -73,12 +91,22 @@ func parseRequestLine(b []byte) (*RequestLine, int, error) {
 	return rl, read, nil
 }
 
+func (r *Request) hasBody() bool {
+	// TODO: when doing chunk encording, update this method
+	length := getInt(r.Headers, "content-length", 0)
+	return length > 0
+}
+
 func (r *Request) parse(data []byte) (int, error) {
 	read := 0
 
-outer:
+dance:
 	for {
 		currentData := data[read:]
+		if len(currentData) == 0 {
+			break dance
+		}
+
 		slog.Info("Request parse", "currentData", string(currentData))
 
 		switch r.state {
@@ -94,7 +122,7 @@ outer:
 			}
 
 			if n == 0 {
-				break outer
+				break dance
 			}
 
 			r.RequestLine = *rl
@@ -111,17 +139,44 @@ outer:
 			}
 
 			if n == 0 {
-				break outer
+				break dance
 			}
 
 			read += n
 
+			// Really.. I don't like this and this is why
+			// in the real world we would not get an EOF after reading data
+			// therefore we would nicely transition to body, which would
+			// allow us to then transition to done, but I am doing the transition here
 			if done {
+				slog.Info("parse headers ending", "hasBody", r.hasBody())
+				if r.hasBody() {
+					r.state = StateBody
+				} else {
+					r.state = StateDone
+				}
+			}
+
+		case StateBody:
+			length := getInt(r.Headers, "content-length", 0)
+			if length == 0 {
+				// r.state = StateDone
+				// break
+				panic("chunked not implemented")
+			}
+
+			remaining := min(length-len(r.Body), len(currentData))
+			r.Body += string(currentData[:remaining])
+			read += remaining
+
+			slog.Info("parse#StateBody", "remaining", remaining, "read", read, "body", r.Body)
+
+			if len(r.Body) == length {
 				r.state = StateDone
 			}
 
 		case StateDone:
-			break outer
+			break dance
 
 		default:
 			panic("somehow we have programmed poorly")
@@ -144,8 +199,11 @@ func RequestFromReader(reader io.Reader) (*Request, error) {
 	buf := make([]byte, 1024)
 	bufLen := 0
 	for !request.done() {
-		// TODO: What to do with error here?
+
+		slog.Info("RequestFromReader", "state", request.state)
+
 		n, err := reader.Read(buf[bufLen:])
+		// TODO: What to do with error here?
 		if err != nil {
 			return nil, err
 		}
